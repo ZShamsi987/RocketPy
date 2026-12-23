@@ -4,6 +4,8 @@ import logging
 import math
 import numbers
 import warnings
+from contextlib import contextmanager
+from copy import copy
 from typing import Iterable
 
 import numpy as np
@@ -1144,7 +1146,7 @@ class Rocket:
             ]
         )
 
-    def add_motor(self, motor, position):  # pylint: disable=too-many-statements
+    def add_motor(self, motor, position):
         """Adds a motor to the rocket.
 
         Parameters
@@ -1184,6 +1186,17 @@ class Rocket:
         )
         self.nozzle_position = self.motor.nozzle_position * _ + self.motor_position
         self.total_mass_flow_rate = self.motor.total_mass_flow_rate
+        self._evaluate_mass_properties()
+
+    def _evaluate_mass_properties(self):
+        """Evaluates the properties that depend on the mass of the rocket. Call
+        this after changing it. ``add_motor`` also calls it, after it sets the
+        positions of the motor.
+
+        Returns
+        -------
+        None
+        """
         self.evaluate_dry_mass()
         self.evaluate_structural_mass_ratio()
         self.evaluate_total_mass()
@@ -1200,6 +1213,36 @@ class Rocket:
         self._invalidate_static_margin()
         self.evaluate_com_to_cdm_function()
         self.evaluate_nozzle_gyration_tensor()
+
+    @contextmanager
+    def _with_mass(self, mass):
+        """Gives the rocket another mass inside a ``with`` block. All attributes
+        are put back at the end, even after an error.
+
+        This changes the rocket itself and not a copy, because its sensors,
+        parachute triggers and controllers can refer to the original objects.
+
+        Parameters
+        ----------
+        mass : int, float
+            Temporary mass of the rocket without motor, in kg.
+        """
+        original = vars(self).copy()
+        try:
+            # The evaluate methods change these in place, so give them copies
+            for name in (
+                "total_lift_coeff_der",
+                "cp_position",
+                "surfaces_cp_to_cdm",
+                "stability_margin",
+                "_static_margin",
+            ):
+                setattr(self, name, copy(original[name]))
+            self.mass = mass
+            self._evaluate_mass_properties()
+            yield
+        finally:
+            vars(self).update(original)
 
     def __add_single_surface(self, surface, position):
         """Adds a single aerodynamic surface to the rocket. Makes checks for

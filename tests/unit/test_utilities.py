@@ -6,7 +6,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from rocketpy import Function, TrapezoidalFins, utilities
+from rocketpy import Flight, Function, Rocket, TrapezoidalFins, utilities
 
 
 @pytest.mark.parametrize(
@@ -47,52 +47,120 @@ def test_compute_cd_s_from_drop_test(
     assert abs(cds - result) < 1e-6
 
 
-# Tests not passing in the CI, but passing locally due to
-# different values in the ubuntu and windows machines
-
-
-@pytest.mark.skip(
-    reason="legacy tests"
-)  # it is not working on CI and I don't have time
-@patch("matplotlib.pyplot.show")
-def test_apogee_by_mass(mock_show, flight):  # pylint: disable=unused-argument
-    """Tests the apogee_by_mass function.
-
-    Parameters
-    ----------
-    mock_show : mock
-        Mock of the matplotlib.pyplot.show function.
-    flight : rocketpy.Flight
-        The flight object to be used in the tests.
-    """
-    f = utilities.apogee_by_mass(flight=flight, min_mass=5, max_mass=20, points=5)
-    assert abs(f(5) - 3528.2072598) < 1e-6
-    assert abs(f(10) - 3697.1896424) < 1e-6
-    assert abs(f(15) - 3331.6521059) < 1e-6
-    assert abs(f(20) - 2538.4542953) < 1e-6
-    assert f.plot() is None
-
-
-@pytest.mark.skip(reason="legacy tests")
-@patch("matplotlib.pyplot.show")
-def test_liftoff_by_mass(mock_show, flight):  # pylint: disable=unused-argument
-    """Tests the liftoff_by_mass function.
-
-    Parameters
-    ----------
-    mock_show : mock
-        Mock of the matplotlib.pyplot.show function.
-    flight : rocketpy.Flight
-        The flight object to be used in the tests.
-    """
-    f = utilities.liftoff_speed_by_mass(
-        flight=flight, min_mass=5, max_mass=20, points=5
+def fly_new_calisto(mass, flight):
+    """Builds a Calisto with the given mass and the motor, surfaces and
+    parachutes of the flight, and flies it to apogee."""
+    rocket = Rocket(
+        radius=0.0635,
+        mass=mass,
+        inertia=(6.321, 6.321, 0.034),
+        power_off_drag="data/rockets/calisto/powerOffDragCurve.csv",
+        power_on_drag="data/rockets/calisto/powerOnDragCurve.csv",
+        center_of_mass_without_motor=0,
     )
-    assert abs(f(5) - 40.70236234988934) < 1e-6
-    assert abs(f(10) - 31.07885818306235) < 1e-6
-    assert abs(f(15) - 26.054819726081266) < 1e-6
-    assert abs(f(20) - 22.703279913437058) < 1e-6
-    assert f.plot() is None
+    rocket.add_motor(flight.rocket.motor, flight.rocket.motor_position)
+    for surface, position in flight.rocket.aerodynamic_surfaces:
+        rocket.add_surfaces(surface, position)
+    rocket.set_rail_buttons(0.082, -0.618, 0)
+    rocket.parachutes = flight.rocket.parachutes
+    return Flight(
+        rocket=rocket,
+        environment=flight.env,
+        rail_length=flight.rail_length,
+        inclination=flight.inclination,
+        heading=flight.heading,
+        terminate_on_apogee=True,
+    )
+
+
+@pytest.mark.parametrize("trial_flight_fails", [False, True])
+@pytest.mark.parametrize(
+    "function", [utilities.apogee_by_mass, utilities.liftoff_speed_by_mass]
+)
+def test_mass_sweep_does_not_change_the_rocket(
+    function, trial_flight_fails, flight_calisto_custom_wind
+):
+    """Regression: the rocket of the flight was left with the last mass of the
+    sweep, so every later simulation with it was wrong."""
+    flight = flight_calisto_custom_wind
+    rocket = flight.rocket
+    fins = rocket.aerodynamic_surfaces.get_by_type(TrapezoidalFins)[0]
+
+    def get_properties():
+        return [
+            rocket.mass,
+            rocket.dry_mass,
+            rocket.dry_I_11,
+            rocket.total_mass(0),
+            rocket.center_of_mass(0),
+            rocket.total_lift_coeff_der(0),
+            rocket.cp_position(0),
+            rocket.surfaces_cp_to_cdm[fins].z,
+            rocket.stability_margin(0, 0),
+            flight.static_margin(0),
+        ]
+
+    expected = get_properties()
+
+    if trial_flight_fails:
+        with patch.object(Flight, "__init__", side_effect=RuntimeError):
+            with pytest.raises(RuntimeError):
+                function(flight, min_mass=10, max_mass=20, points=2, plot=False)
+    else:
+        function(flight, min_mass=10, max_mass=20, points=2, plot=False)
+
+    assert get_properties() == expected
+
+
+@pytest.mark.parametrize(
+    "function, attribute",
+    [
+        (utilities.apogee_by_mass, "apogee"),
+        (utilities.liftoff_speed_by_mass, "out_of_rail_velocity"),
+    ],
+)
+def test_mass_sweep_matches_rockets_built_with_each_mass(
+    function, attribute, flight_calisto_custom_wind
+):
+    """Each point must be equal to the flight of a rocket created with that
+    mass. The apogees were wrong before, because the dry inertia and the center
+    of dry mass were still the ones of the original mass."""
+    flight = flight_calisto_custom_wind
+    masses = [6, 20]
+    expected = [getattr(fly_new_calisto(mass, flight), attribute) for mass in masses]
+    if attribute == "apogee":  # apogee_by_mass returns it above ground level
+        expected = np.array(expected) - flight.env.elevation
+
+    curve = function(flight, *masses, points=2, plot=False)
+
+    assert curve.y_array == pytest.approx(expected, rel=1e-6)
+
+
+@pytest.mark.parametrize("max_time", [10, 30])
+def test_apogee_by_mass_with_time_trigger(max_time, flight_calisto_custom_wind):
+    """A ("time", t) parachute must open at the same time in the trial flights,
+    whether it had opened in the original flight or not. Its trigger refers to
+    the parachute that was added to the rocket, so this would fail if the trial
+    flights used a deepcopy of the rocket."""
+    rocket = flight_calisto_custom_wind.rocket
+    rocket.parachutes = []
+    rocket.add_parachute("Timer", cd_s=1.0, trigger=("time", 20), sampling_rate=100)
+    flight = Flight(
+        rocket=rocket,
+        environment=flight_calisto_custom_wind.env,
+        rail_length=5.2,
+        inclination=85,
+        heading=0,
+        max_time=max_time,
+    )
+    masses = [10, 14]
+
+    curve = utilities.apogee_by_mass(flight, *masses, points=2, plot=False)
+
+    flights = [fly_new_calisto(mass, flight) for mass in masses]
+    assert all(f.parachute_events for f in flights)  # it opens before apogee
+    expected = [f.apogee - f.env.elevation for f in flights]
+    assert curve.y_array == pytest.approx(expected, rel=1e-6)
 
 
 def test_fin_flutter_analysis(flight_calisto_custom_wind):

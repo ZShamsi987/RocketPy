@@ -593,24 +593,16 @@ def apogee_by_mass(flight, min_mass, max_mass, points=10, plot=True):
     rocket = flight.rocket
 
     def apogee(mass):
-        # First we need to modify the rocket's mass and update values
-        rocket.mass = float(mass)
-        rocket.evaluate_total_mass()
-        rocket.evaluate_center_of_mass()
-        rocket.evaluate_reduced_mass()
-        rocket.evaluate_thrust_to_weight()
-        rocket.evaluate_center_of_pressure()
-        rocket.evaluate_static_margin()
-        # Then we can run the flight simulation
-        test_flight = Flight(
-            rocket=rocket,
-            environment=flight.env,
-            rail_length=flight.rail_length,
-            inclination=flight.inclination,
-            heading=flight.heading,
-            terminate_on_apogee=True,
-        )
-        return test_flight.apogee - flight.env.elevation
+        with rocket._with_mass(float(mass)):
+            test_flight = Flight(
+                rocket=rocket,
+                environment=flight.env,
+                rail_length=flight.rail_length,
+                inclination=flight.inclination,
+                heading=flight.heading,
+                terminate_on_apogee=True,
+            )
+            return test_flight.apogee - flight.env.elevation
 
     x = np.linspace(min_mass, max_mass, points)
     y = np.array([apogee(m) for m in x])
@@ -666,24 +658,16 @@ def liftoff_speed_by_mass(flight, min_mass, max_mass, points=10, plot=True):
     rocket = flight.rocket
 
     def liftoff_speed(mass):
-        # First we need to modify the rocket's mass and update values
-        rocket.mass = float(mass)
-        rocket.evaluate_total_mass()
-        rocket.evaluate_center_of_mass()
-        rocket.evaluate_reduced_mass()
-        rocket.evaluate_thrust_to_weight()
-        rocket.evaluate_center_of_pressure()
-        rocket.evaluate_static_margin()
-        # Then we can run the flight simulation
-        test_flight = Flight(
-            rocket=rocket,
-            environment=flight.env,
-            rail_length=flight.rail_length,
-            inclination=flight.inclination,
-            heading=flight.heading,
-            terminate_on_apogee=True,
-        )
-        return test_flight.out_of_rail_velocity
+        with rocket._with_mass(float(mass)):
+            test_flight = Flight(
+                rocket=rocket,
+                environment=flight.env,
+                rail_length=flight.rail_length,
+                inclination=flight.inclination,
+                heading=flight.heading,
+                terminate_on_apogee=True,
+            )
+            return test_flight.out_of_rail_velocity
 
     x = np.linspace(min_mass, max_mass, points)
     y = np.array([liftoff_speed(m) for m in x])
